@@ -119,46 +119,40 @@ func InitSetterSlice() {
 						fmt.Printf("Setting string element: %v\n", fmt.Sprint(sourceElem))
 					}
 					elem.SetString(fmt.Sprint(sourceElem))
-				case reflect.Int:
-					if v, ok := sourceElem.(int); ok {
-						if Debug {
-							fmt.Printf("Setting int element: %d\n", v)
-						}
+				case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+					if v, ok := sourceElem.(int); ok && elemType.Kind() == reflect.Int {
 						elem.SetInt(int64(v))
-					} else if v, ok := sourceElem.(string); ok {
-						if i, err := strconv.Atoi(v); err == nil {
-							if Debug {
-								fmt.Printf("Setting parsed int element: %d\n", i)
-							}
-							elem.SetInt(int64(i))
+					} else {
+						if err := SetRFValue(elem, sourceElem); err != nil {
+							putSmallSlice(newSlice)
+							return fmt.Errorf("error converting slice element %d: %v", i, err)
+						}
+					}
+				case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+					if v, ok := sourceElem.(uint); ok && elemType.Kind() == reflect.Uint {
+						elem.SetUint(uint64(v))
+					} else {
+						if err := SetRFValue(elem, sourceElem); err != nil {
+							putSmallSlice(newSlice)
+							return fmt.Errorf("error converting slice element %d: %v", i, err)
 						}
 					}
 				case reflect.Bool:
 					if v, ok := sourceElem.(bool); ok {
-						if Debug {
-							fmt.Printf("Setting bool element: %v\n", v)
-						}
 						elem.SetBool(v)
-					} else if v, ok := sourceElem.(string); ok {
-						if b, err := strconv.ParseBool(v); err == nil {
-							if Debug {
-								fmt.Printf("Setting parsed bool element: %v\n", b)
-							}
-							elem.SetBool(b)
+					} else {
+						if err := SetRFValue(elem, sourceElem); err != nil {
+							putSmallSlice(newSlice)
+							return fmt.Errorf("error converting slice element %d: %v", i, err)
 						}
 					}
-				case reflect.Float64:
-					if v, ok := sourceElem.(float64); ok {
-						if Debug {
-							fmt.Printf("Setting float64 element: %f\n", v)
-						}
+				case reflect.Float32, reflect.Float64:
+					if v, ok := sourceElem.(float64); ok && elemType.Kind() == reflect.Float64 {
 						elem.SetFloat(v)
-					} else if v, ok := sourceElem.(string); ok {
-						if f, err := strconv.ParseFloat(v, 64); err == nil {
-							if Debug {
-								fmt.Printf("Setting parsed float64 element: %f\n", f)
-							}
-							elem.SetFloat(f)
+					} else {
+						if err := SetRFValue(elem, sourceElem); err != nil {
+							putSmallSlice(newSlice)
+							return fmt.Errorf("error converting slice element %d: %v", i, err)
 						}
 					}
 				default:
@@ -416,46 +410,36 @@ func InitSetterSlice() {
 					}
 					elem.SetString(fmt.Sprint(vval.Value))
 				}
-			case reflect.Int:
-				if v, ok := vval.Value.(int); ok {
-					if Debug {
-						fmt.Printf("Setting int element: %d\n", v)
-					}
+			case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+				if v, ok := vval.Value.(int); ok && elemType.Kind() == reflect.Int {
 					elem.SetInt(int64(v))
-				} else if str, ok := vval.Value.(string); ok {
-					if v, err := strconv.Atoi(str); err == nil {
-						if Debug {
-							fmt.Printf("Setting parsed int element: %d\n", v)
-						}
-						elem.SetInt(int64(v))
+				} else {
+					if err := SetRFValue(elem, vval.Value); err != nil {
+						return fmt.Errorf("error setting slice element: %v", err)
+					}
+				}
+			case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+				if v, ok := vval.Value.(uint); ok && elemType.Kind() == reflect.Uint {
+					elem.SetUint(uint64(v))
+				} else {
+					if err := SetRFValue(elem, vval.Value); err != nil {
+						return fmt.Errorf("error setting slice element: %v", err)
 					}
 				}
 			case reflect.Bool:
 				if v, ok := vval.Value.(bool); ok {
-					if Debug {
-						fmt.Printf("Setting bool element: %v\n", v)
-					}
 					elem.SetBool(v)
-				} else if str, ok := vval.Value.(string); ok {
-					if v, err := strconv.ParseBool(str); err == nil {
-						if Debug {
-							fmt.Printf("Setting parsed bool element: %v\n", v)
-						}
-						elem.SetBool(v)
+				} else {
+					if err := SetRFValue(elem, vval.Value); err != nil {
+						return fmt.Errorf("error setting slice element: %v", err)
 					}
 				}
-			case reflect.Float64:
-				if v, ok := vval.Value.(float64); ok {
-					if Debug {
-						fmt.Printf("Setting float64 element: %f\n", v)
-					}
+			case reflect.Float32, reflect.Float64:
+				if v, ok := vval.Value.(float64); ok && elemType.Kind() == reflect.Float64 {
 					elem.SetFloat(v)
-				} else if str, ok := vval.Value.(string); ok {
-					if v, err := strconv.ParseFloat(str, 64); err == nil {
-						if Debug {
-							fmt.Printf("Setting parsed float64 element: %f\n", v)
-						}
-						elem.SetFloat(v)
+				} else {
+					if err := SetRFValue(elem, vval.Value); err != nil {
+						return fmt.Errorf("error setting slice element: %v", err)
 					}
 				}
 			case reflect.Struct:
