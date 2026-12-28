@@ -477,8 +477,9 @@ func Fill(structOrChanPtr any, fields_values []KV, nested ...bool) (err error) {
 		return nil
 	}
 
-	// For non-channel types, use builder with handleNestedField
-	builder := NewBuilder(structOrChanPtr)
+	// For non-channel types, use stack-allocated StructBuilder
+	var builder StructBuilder
+	initBuilder(&builder, structOrChanPtr)
 	builder.FromKV(fields_values...)
 	return builder.Error()
 }

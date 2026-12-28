@@ -113,8 +113,8 @@ var (
 	}
 )
 
-// NewBuilder creates a new StructBuilder for the given struct pointer
-func NewBuilder(structPtr any) *StructBuilder {
+// initBuilder initializes a StructBuilder in-place (allowing stack allocation in Fill).
+func initBuilder(b *StructBuilder, structPtr any) {
 	typ := reflect.TypeOf(structPtr)
 	if typ.Kind() != reflect.Ptr {
 		if typ.Kind() != reflect.Chan {
@@ -123,40 +123,38 @@ func NewBuilder(structPtr any) *StructBuilder {
 	}
 	elemType := typ.Elem()
 
-	// Try to get field info from cache
 	var fields *fieldInfoMap
 	if cached, ok := fieldInfoCache.Load(elemType); ok {
 		fields = cached.(*fieldInfoMap)
 	} else {
-		// Create new field info map
 		numFields := elemType.NumField()
 		fields = newFieldInfoMap(numFields)
-
-		// Store field info
 		for i := 0; i < numFields; i++ {
 			field := elemType.Field(i)
 			info := fieldInfo{
 				offset: field.Offset,
 				typ:    field.Type,
 			}
-
-			// Store both original and snake case names
 			snakeName := ToSnakeCase(field.Name)
 			fields.set(snakeName, info)
 			if snakeName != field.Name {
 				fields.set(field.Name, info)
 			}
 		}
-
-		// Store in cache
 		fieldInfoCache.Store(elemType, fields)
 	}
 
-	return &StructBuilder{
-		ptr:        structPtr,
-		fields:     fields,
-		structType: elemType,
-	}
+	b.ptr = structPtr
+	b.fields = fields
+	b.structType = elemType
+	b.err = nil
+}
+
+// NewBuilder creates a new StructBuilder for the given struct pointer
+func NewBuilder(structPtr any) *StructBuilder {
+	b := &StructBuilder{}
+	initBuilder(b, structPtr)
+	return b
 }
 
 func (b *StructBuilder) Error() error {
@@ -419,8 +417,8 @@ func SplitByDot(s string, callback func(part string) bool) {
 
 // FromKV fills the struct from variadic KV structs using direct pointer manipulation
 func (b *StructBuilder) FromKV(kvs ...KV) *StructBuilder {
-	// First, collect all fields with the same prefix
-	prefixMap := make(map[string]map[string]any)
+	// Lazy-initialized so non-nested calls allocate 0 maps.
+	var prefixMap map[string]map[string]any
 
 	for _, vv := range kvs {
 		k := vv.Key
@@ -430,8 +428,7 @@ func (b *StructBuilder) FromKV(kvs ...KV) *StructBuilder {
 		if _, ok := b.getOffset(k); ok {
 			// Special handling for []KV type
 			if kvs, ok := v.([]KV); ok {
-				// Convert KVs to map[string]any
-				kvMap := make(map[string]any)
+				kvMap := make(map[string]any, len(kvs))
 				for _, kv := range kvs {
 					kvMap[kv.Key] = kv.Value
 				}
@@ -442,64 +439,77 @@ func (b *StructBuilder) FromKV(kvs ...KV) *StructBuilder {
 			continue
 		}
 
-		// Handle nested fields
-		if strings.Contains(k, ".") {
-			parts := strings.Split(k, ".")
-			prefix := parts[0]
-
-			// Check if it's a numeric index
-			if len(parts) > 1 {
-				if _, err := strconv.Atoi(parts[1]); err == nil {
-					// If it's a map value for an index, convert it to proper KV format
-					if mapValue, ok := v.(map[string]any); ok && len(parts) == 2 {
-						for mk, mv := range mapValue {
-							indexedKey := fmt.Sprintf("%s.%s.%s", prefix, parts[1], mk)
-							b.Set(indexedKey, mv)
+		// Handle nested fields using zero-alloc strings.Cut for the common 2-level case ("prefix.field")
+		if prefix, rest, hasDot := strings.Cut(k, "."); hasDot {
+			// Fast check: 2-level non-numeric key (e.g. "reservations.id") -> 0 slice allocations
+			if subKey, tail, hasMore := strings.Cut(rest, "."); !hasMore {
+				if len(rest) > 0 && rest[0] >= '0' && rest[0] <= '9' {
+					if _, err := strconv.Atoi(rest); err == nil {
+						if mapValue, ok := v.(map[string]any); ok {
+							for mk, mv := range mapValue {
+								b.Set(prefix+"."+rest+"."+mk, mv)
+							}
+							continue
 						}
+						if kvs, ok := v.([]KV); ok {
+							for _, kv := range kvs {
+								b.Set(prefix+"."+rest+"."+kv.Key, kv.Value)
+							}
+							continue
+						}
+						b.Set(k, v)
 						continue
 					}
-					// Special handling for []KV type
-					if kvs, ok := v.([]KV); ok && len(parts) == 2 {
-						// Convert KVs to map[string]any
-						kvMap := make(map[string]any)
-						for _, kv := range kvs {
-							kvMap[kv.Key] = kv.Value
-						}
-						for mk, mv := range kvMap {
-							indexedKey := fmt.Sprintf("%s.%s.%s", prefix, parts[1], mk)
-							b.Set(indexedKey, mv)
-						}
+				}
+				if prefixMap == nil {
+					prefixMap = make(map[string]map[string]any, 4)
+				}
+				sub := prefixMap[prefix]
+				if sub == nil {
+					sub = make(map[string]any, 8)
+					prefixMap[prefix] = sub
+				}
+				sub[rest] = v
+				continue
+			} else {
+				// 3+ levels: check if second segment is numeric index
+				if len(subKey) > 0 && subKey[0] >= '0' && subKey[0] <= '9' {
+					if _, err := strconv.Atoi(subKey); err == nil {
+						b.Set(k, v)
 						continue
 					}
-					b.Set(k, v)
-					continue
 				}
-			}
-
-			// Collect fields with same prefix
-			if _, ok := prefixMap[prefix]; !ok {
-				prefixMap[prefix] = make(map[string]any)
-			}
-
-			// For deeply nested fields, create nested maps
-			current := prefixMap[prefix]
-			for i := 1; i < len(parts)-1; i++ {
-				key := parts[i]
-				if _, ok := current[key]; !ok {
-					current[key] = make(map[string]any)
+				if prefixMap == nil {
+					prefixMap = make(map[string]map[string]any, 4)
 				}
-				current = current[key].(map[string]any)
+				current := prefixMap[prefix]
+				if current == nil {
+					current = make(map[string]any, 8)
+					prefixMap[prefix] = current
+				}
+				for {
+					nextSub, ok := current[subKey]
+					if !ok {
+						m := make(map[string]any, 4)
+						current[subKey] = m
+						current = m
+					} else {
+						current = nextSub.(map[string]any)
+					}
+					var more bool
+					subKey, tail, more = strings.Cut(tail, ".")
+					if !more {
+						current[subKey] = v
+						break
+					}
+				}
+				continue
 			}
-
-			// Set the final value
-			current[parts[len(parts)-1]] = v
-			continue
 		}
 
 		b.Set(k, v)
 	}
 
-	// Now handle all collected prefixes
 	for prefix, fields := range prefixMap {
 		b.Set(prefix, fields)
 	}
